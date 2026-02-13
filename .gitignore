@@ -1,0 +1,5 @@
+.venv/
+.claude/
+dataset/
+downloads/
+__pycache__/
