@@ -59,29 +59,31 @@ def sanitize_name(name: str) -> str:
     return safe_name.lower()
 
 
-def get_output_path(output_dir: str, monophonic: bool, dastgah: str,
+def get_output_path(output_dir: str, dastgah: str,
                    type_name: str, hash_id: str) -> Path:
     """Construct output file path based on directory structure."""
-    mono_poly = "monophonic" if monophonic else "polyphonic"
     dastgah_safe = sanitize_name(dastgah)
     type_safe = sanitize_name(type_name)
 
-    return Path(output_dir) / mono_poly / dastgah_safe / type_safe / f"{hash_id}.mp3"
+    return Path(output_dir) / dastgah_safe / type_safe / f"{hash_id}.mp3"
 
 
-def parse_monophonic(value: str) -> bool:
+def parse_instruments(value: str) -> List[str]:
     """
-    Parse monophonic field.
-    Accepts: monophonic/polyphonic, mono/poly, true/false, yes/no, 1/0
+    Parse instruments field.
+    Accepts comma-separated list of instruments or single instrument.
+    Examples: 'setar', 'setar,santoor', 'voice,tar'
     """
-    value = value.strip().lower()
+    # Split by comma and strip whitespace
+    instruments = [inst.strip().lower() for inst in value.split(',')]
 
-    if value in ('monophonic', 'mono', 'true', 'yes', '1', 't', 'y'):
-        return True
-    elif value in ('polyphonic', 'poly', 'false', 'no', '0', 'f', 'n'):
-        return False
-    else:
-        raise ValueError(f"Invalid monophonic value: {value}")
+    # Remove empty strings
+    instruments = [inst for inst in instruments if inst]
+
+    if not instruments:
+        raise ValueError("No instruments specified")
+
+    return instruments
 
 
 # ============================================================================
@@ -92,10 +94,10 @@ def parse_input_file(filepath: str) -> List[Dict]:
     """
     Parse input file and return list of entries.
 
-    Format: mono|poly - dastgah - type - url - start - end
+    Format: instruments - dastgah - type - url - start - end
 
     Returns:
-        List of dicts with keys: monophonic, dastgah, type, url, start, end
+        List of dicts with keys: instruments, dastgah, type, url, start, end
     """
     entries = []
 
@@ -116,7 +118,7 @@ def parse_input_file(filepath: str) -> List[Dict]:
 
             try:
                 # Parse fields
-                monophonic = parse_monophonic(parts[0])
+                instruments = parse_instruments(parts[0])
                 dastgah = parts[1]
                 type_name = parts[2]
                 url = parts[3]
@@ -133,7 +135,7 @@ def parse_input_file(filepath: str) -> List[Dict]:
                 parse_time_to_seconds(end_time)
 
                 entries.append({
-                    'monophonic': monophonic,
+                    'instruments': instruments,
                     'dastgah': dastgah,
                     'type': type_name,
                     'url': url,
@@ -176,7 +178,7 @@ def save_metadata(filepath: Path, data: Dict):
 
 
 def update_directory_metadata(output_path: Path, entry_data: Dict,
-                              monophonic: bool, dastgah: str, type_name: str):
+                              dastgah: str, type_name: str):
     """Update metadata.json in the output directory."""
     metadata_path = output_path.parent / "metadata.json"
 
@@ -185,7 +187,6 @@ def update_directory_metadata(output_path: Path, entry_data: Dict,
 
     # Set directory-level info
     metadata['dastgah'] = dastgah
-    metadata['monophonic'] = monophonic
     metadata['type'] = type_name
 
     # Add or update sample entry
@@ -234,7 +235,7 @@ def process_entry(entry: Dict, output_dir: str, cache_dir: str,
     Returns: 'success', 'skipped', or 'failed'
     """
     # Extract fields
-    monophonic = entry['monophonic']
+    instruments = entry['instruments']
     dastgah = entry['dastgah']
     type_name = entry['type']
     url = entry['url']
@@ -243,7 +244,7 @@ def process_entry(entry: Dict, output_dir: str, cache_dir: str,
 
     # Generate hash and paths
     hash_id = url_to_hash(url)
-    output_path = get_output_path(output_dir, monophonic, dastgah, type_name, hash_id)
+    output_path = get_output_path(output_dir, dastgah, type_name, hash_id)
     cache_path = Path(cache_dir) / f"{hash_id}_full.mp3"
 
     # Check if already processed
@@ -297,6 +298,7 @@ def process_entry(entry: Dict, output_dir: str, cache_dir: str,
         entry_data = {
             'filename': f"{hash_id}.mp3",
             'url': url,
+            'instruments': instruments,
             'start_time': start_time,
             'end_time': end_time,
             'duration_seconds': duration,
@@ -305,7 +307,7 @@ def process_entry(entry: Dict, output_dir: str, cache_dir: str,
             'video_title': video_title
         }
 
-        update_directory_metadata(output_path, entry_data, monophonic, dastgah, type_name)
+        update_directory_metadata(output_path, entry_data, dastgah, type_name)
 
         logging.info(f"  ✓ Saved: {output_path.name} ({duration:.1f}s)")
         return 'success'
@@ -326,19 +328,21 @@ def show_summary_prompt(entries: List[Dict]) -> bool:
     """
     # Count entries
     total = len(entries)
-    mono_count = sum(1 for e in entries if e['monophonic'])
-    poly_count = total - mono_count
 
     # Count unique URLs
     unique_urls = len(set(e['url'] for e in entries))
+
+    # Count unique instruments
+    all_instruments = set()
+    for e in entries:
+        all_instruments.update(e['instruments'])
 
     print("\n" + "=" * 60)
     print("Dataset Build Plan")
     print("=" * 60)
     print(f"Total entries: {total}")
-    print(f"  - Monophonic: {mono_count}")
-    print(f"  - Polyphonic: {poly_count}")
     print(f"Unique videos: {unique_urls}")
+    print(f"Instruments: {', '.join(sorted(all_instruments))}")
     print("=" * 60)
 
     # Ask for confirmation
@@ -427,17 +431,19 @@ def main():
     if args.dry_run:
         # Count entries
         total = len(entries)
-        mono_count = sum(1 for e in entries if e['monophonic'])
-        poly_count = total - mono_count
         unique_urls = len(set(e['url'] for e in entries))
+
+        # Count unique instruments
+        all_instruments = set()
+        for e in entries:
+            all_instruments.update(e['instruments'])
 
         print("\n" + "=" * 60)
         print("Dataset Build Plan (DRY RUN)")
         print("=" * 60)
         print(f"Total entries: {total}")
-        print(f"  - Monophonic: {mono_count}")
-        print(f"  - Polyphonic: {poly_count}")
         print(f"Unique videos: {unique_urls}")
+        print(f"Instruments: {', '.join(sorted(all_instruments))}")
         print("=" * 60)
         print("\n[Dry run mode - no files will be downloaded]")
         return 0
@@ -461,15 +467,15 @@ def main():
 
     for i, entry in enumerate(entries, start=1):
         # Progress indicator
-        mono_poly = "monophonic" if entry['monophonic'] else "polyphonic"
+        instruments_str = ','.join(entry['instruments'])
         dastgah = sanitize_name(entry['dastgah'])
         type_name = sanitize_name(entry['type'])
         hash_id = url_to_hash(entry['url'])
 
         progress = f"[{i:03d}/{len(entries):03d}]"
-        location = f"{mono_poly}/{dastgah}/{type_name}"
+        location = f"{dastgah}/{type_name}"
 
-        print(f"\n{progress} {location} | {hash_id}.mp3")
+        print(f"\n{progress} {instruments_str} | {location} | {hash_id}.mp3")
 
         # Process
         result = process_entry(entry, args.output_dir, cache_dir or DEFAULT_CACHE_DIR,
