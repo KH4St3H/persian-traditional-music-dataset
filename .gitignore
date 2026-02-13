@@ -3,3 +3,4 @@
 dataset/
 downloads/
 __pycache__/
+*.log
